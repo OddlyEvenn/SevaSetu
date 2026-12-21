@@ -1,6 +1,13 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { z } from "zod";
+
+const updateDepartmentSchema = z.object({
+    name: z.string().trim().min(1).max(100).optional(),
+    description: z.string().trim().max(500).nullable().optional(),
+    headId: z.string().nullable().optional(),
+});
 
 export async function PATCH(
     req: Request,
@@ -10,12 +17,20 @@ export async function PATCH(
     try {
         const user = await getCurrentUser();
 
-        if (!user || user.role !== "ADMIN" && user.role !== "SUPER_ADMIN") {
+        if (!user || (user.role !== "ADMIN" && user.role !== "SUPER_ADMIN")) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
         }
 
         const body = await req.json();
-        const { name, description, headId } = body;
+        const parsed = updateDepartmentSchema.safeParse(body);
+        if (!parsed.success) {
+            return NextResponse.json(
+                { error: "Invalid data", details: parsed.error.flatten() },
+                { status: 400 }
+            );
+        }
+
+        const { name, description, headId } = parsed.data;
 
         const updatedDept = await prisma.$transaction(async (tx) => {
             const dept = await tx.department.update({
@@ -23,18 +38,17 @@ export async function PATCH(
                 data: {
                     name,
                     description,
-                    headId: headId || null,
+                    headId: headId === undefined ? undefined : headId || null,
                 },
             });
 
             if (headId) {
-                // Update the user's role and ENSURE their departmentId matches
                 await tx.user.update({
                     where: { id: headId },
-                    data: { 
+                    data: {
                         role: "DEPT_HEAD",
-                        departmentId: id 
-                    }
+                        departmentId: id,
+                    },
                 });
             }
 
@@ -42,9 +56,7 @@ export async function PATCH(
         });
 
         return NextResponse.json(updatedDept);
-                 
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    } catch (error: any) {
+    } catch (error) {
         console.error("Error updating department:", error);
         return NextResponse.json(
             { error: "Failed to update department" },

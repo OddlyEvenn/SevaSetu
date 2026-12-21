@@ -5,8 +5,11 @@ dist
 .gitignore
 .dockerignore
 .env
-.env.local
+.env.*
 npm-debug.log
 README.md
-Docker-compose.yml
+docker-compose.yml
 k8s
+prisma/*.db
+public/uploads
+security

@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import Groq from "groq-sdk";
+
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const ALLOWED_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 /**
  * World-Class Hyper-Robust Visual Recognition API
@@ -16,12 +20,28 @@ export async function POST(req: Request) {
         if (!user) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
         }
+        if (user.role === "CITIZEN" && !user.isVerified) {
+            return NextResponse.json({ error: "Account verification required" }, { status: 403 });
+        }
+
+        const limit = checkRateLimit(`analyze-image:${user.id}`, 15, 15 * 60 * 1000);
+        if (!limit.allowed) {
+            return NextResponse.json({ error: "Too many requests. Please try again later." }, { status: 429 });
+        }
 
         const formData = await req.formData();
-        const file = formData.get("file") as File;
+        const file = formData.get("file") as File | null;
 
-        if (!file) {
+        if (!file || typeof file === "string" || typeof file.arrayBuffer !== "function") {
             return NextResponse.json({ error: "No image file provided" }, { status: 400 });
+        }
+
+        if (file.size <= 0 || file.size > MAX_IMAGE_BYTES) {
+            return NextResponse.json({ error: "Image must be under 5 MB" }, { status: 400 });
+        }
+
+        if (!ALLOWED_MIME_TYPES.has(file.type)) {
+            return NextResponse.json({ error: "Only JPEG, PNG, and WEBP images are supported" }, { status: 400 });
         }
 
         const buffer = await file.arrayBuffer();
@@ -32,7 +52,6 @@ export async function POST(req: Request) {
         if (geminiKey) {
             try {
                 const genAI = new GoogleGenerativeAI(geminiKey);
-                // Try 2.0 first, then 1.5-latest
                 const models = ["gemini-2.0-flash", "gemini-1.5-flash-latest", "gemini-1.5-flash"];
                 for (const modelName of models) {
                     try {
@@ -81,16 +100,14 @@ export async function POST(req: Request) {
                         const responseText = result.response.text();
                         const jsonMatch = responseText.match(/\{[\s\S]*\}/);
                         if (jsonMatch) {
-                            console.log(`Gemini ${modelName} Success!`);
                             return NextResponse.json(JSON.parse(jsonMatch[0]));
                         }
-                 
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                        // eslint-disable-next-line @typescript-eslint/no-explicit-any
                     } catch (e: any) {
                         console.warn(`Gemini ${modelName} Error/Quota: ${e.message}`);
                     }
                 }
-            } catch (_err) {
+            } catch {
                 console.error("Gemini Layer totally unavailable");
             }
         }
@@ -99,10 +116,8 @@ export async function POST(req: Request) {
         const groqKey = process.env.GROQ_API_KEY;
         if (groqKey) {
             try {
-                console.log("Attempting Latest Groq Vision Analysis...");
                 const groq = new Groq({ apiKey: groqKey });
 
-                // Using the latest Scout model (replacement for Llama 3.2 vision)
                 const completion = await groq.chat.completions.create({
                     messages: [
                         {
@@ -138,17 +153,13 @@ export async function POST(req: Request) {
                 const content = completion.choices[0]?.message?.content;
                 const jsonMatch = content?.match(/\{[\s\S]*\}/);
                 if (jsonMatch) {
-                    console.log("Groq Llama 4 Vision Success!");
                     return NextResponse.json(JSON.parse(jsonMatch[0]));
-                 
                 }
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
             } catch (groqErr: any) {
                 console.error("Groq Vision Layer Error:", groqErr.message);
 
-                // Try a very common fallback model if Scout fails
                 try {
-                    console.log("Trying Groq 3.2 Vision Fallback...");
                     const groq = new Groq({ apiKey: groqKey });
                     const altCompletion = await groq.chat.completions.create({
                         messages: [
@@ -160,42 +171,36 @@ export async function POST(req: Request) {
                                 ],
                             }
                         ],
-                        model: "llama-3.2-11b-vision-preview", // Keeping as absolute fallback in case decommission was region-specific
+                        model: "llama-3.2-11b-vision-preview",
+                        max_tokens: 1024,
                     });
                     const altContent = altCompletion.choices[0]?.message?.content;
                     const altJsonMatch = altContent?.match(/\{[\s\S]*\}/);
                     if (altJsonMatch) return NextResponse.json(JSON.parse(altJsonMatch[0]));
-                } catch (_e) { }
+                } catch { }
             }
         }
 
         // --- LAYER 3: HEURISTIC VISION ENGINE (Zero-Key Backup) ---
         const fileName = file.name.toLowerCase();
-        console.log("Falling back to Heuristic Engine for:", fileName);
         await new Promise(resolve => setTimeout(resolve, 1500));
 
-                 
         return NextResponse.json(mapCaptionToResult(fileName, true));
-
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    } catch (error: any) {
+    } catch (error) {
         console.error("Critical Analysis error:", error);
         return NextResponse.json(
-            { error: "Failed to recognize issue: " + (error.message || "Internal Error") },
+            { error: "Failed to recognize issue" },
             { status: 500 }
         );
     }
 }
 
-/**
- * Maps a text description (from AI ) to a structured grievance object
- */
 function mapCaptionToResult(text: string, isHeuristic = false) {
     let result = {
         title: "Maintenance Issue Detected",
         description: isHeuristic
             ? "Urgent maintenance issue detected from visual markers. Field inspection required for repairs."
-            : text, // For heuristic, it's just the caption
+            : text,
         category: "OTHER",
         subcategory: "Other",
         priority: "NORMAL"
@@ -207,7 +212,7 @@ function mapCaptionToResult(text: string, isHeuristic = false) {
         result = {
             title: "Significant Water Logging",
             description: "Severe water accumulation on the roadway creating safety hazards and potential hygiene risks.",
-            category: "SANITATION", // Fixed: Water logging is a drainage/sanitation issue
+            category: "SANITATION",
             subcategory: "Drainage",
             priority: "URGENT"
         };

@@ -41,23 +41,31 @@ export default async function OfficerGrievanceDetail({ params }: { params: Promi
 
     async function updateStatus(formData: FormData) {
         "use server";
+        const actor = await getCurrentUser();
+        if (!actor || actor.role !== "OFFICER") return;
+
         const newStatus = formData.get("status") as GrievanceStatus;
         const note = formData.get("note") as string;
-        const grievanceId = formData.get("grievanceId") as string;
+        const formGrievanceId = (formData.get("grievanceId") as string)?.trim();
+        if (formGrievanceId && formGrievanceId !== id) return;
 
-        if (!grievance || !user) return;
+        const validStatuses: GrievanceStatus[] = ["SUBMITTED", "ASSIGNED", "IN_PROGRESS", "RESOLVED", "CLOSED", "ESCALATED"];
+        if (!validStatuses.includes(newStatus)) return;
+
+        const targetGrievance = await prisma.grievance.findUnique({ where: { id } });
+        if (!targetGrievance || targetGrievance.assignedToId !== actor.id) return;
 
         await prisma.$transaction([
             prisma.grievance.update({
-                where: { id: grievanceId },
+                where: { id },
                 data: { status: newStatus },
             }),
             prisma.grievanceStatusHistory.create({
                 data: {
-                    grievanceId,
-                    fromStatus: grievance.status,
+                    grievanceId: id,
+                    fromStatus: targetGrievance.status,
                     toStatus: newStatus,
-                    changedById: user.id,
+                    changedById: actor.id,
                     note: note || `Status updated to ${newStatus}`,
                 },
             }),

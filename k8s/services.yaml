@@ -17,7 +17,7 @@ metadata:
   name: sevasetu-hpa
 spec:
   scaleTargetRef:
-    apiVersions: apps/v1
+    apiVersion: apps/v1
     kind: Deployment
     name: sevasetu-deployment
   minReplicas: 2

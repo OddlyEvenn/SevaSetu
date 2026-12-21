@@ -21,7 +21,10 @@ jobs:
         cache: 'npm'
 
     - name: Install Dependencies
-      run: npm install
+      run: npm ci
+
+    - name: Dependency Security Audit
+      run: npm audit --omit=dev --audit-level=critical
 
     - name: Generate Prisma Client
       run: npx prisma generate
@@ -31,6 +34,9 @@ jobs:
 
     - name: Lint
       run: npm run lint
+
+    - name: Unit & Security Tests
+      run: npm test
 
     - name: Build
       run: npm run build

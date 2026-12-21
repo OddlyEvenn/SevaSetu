@@ -2,34 +2,39 @@ import { prisma } from "./prisma";
 
 /**
  * Globally checks for overdue grievances and escalates them.
- * This should be called on frequently accessed endpoints (like notifications)
- * to simulate automated background processing in a serverless environment.
+ * Uses an atomic conditional update on LAST_SLA_RUN to prevent concurrent duplicate escalations.
  */
 export async function enforceSla() {
     try {
         const now = new Date();
+        const COOLDOWN_MS = 5 * 60 * 1000; // 5 Minutes
 
-        // 1. DEBOUNCING / RATE-LIMITING (System Level Optimization)
-        // Check if we ran this recently to avoid redundant DB pressure
         const lastRun = await prisma.systemSetting.findUnique({
             where: { key: "LAST_SLA_RUN" }
         });
 
-        const COOLDOWN_MS = 5 * 60 * 1000; // 5 Minutes
         if (lastRun && (now.getTime() - new Date(lastRun.value).getTime() < COOLDOWN_MS)) {
-            return; // Exit early: Already optimized
+            return;
         }
 
-        // 2. SYSTEM LOCK (Mutual Exclusion)
-        // Update the timestamp BEFORE running the heavy logic to "lock" it
-        await prisma.systemSetting.upsert({
-            where: { key: "LAST_SLA_RUN" },
-            update: { value: now.toISOString() },
-            create: { key: "LAST_SLA_RUN", value: now.toISOString(), type: "STRING" }
-        });
+        // Atomic lock acquisition: only one concurrent caller succeeds
+        if (lastRun) {
+            const acquired = await prisma.systemSetting.updateMany({
+                where: { key: "LAST_SLA_RUN", value: lastRun.value },
+                data: { value: now.toISOString() },
+            });
+            if (acquired.count === 0) return;
+        } else {
+            try {
+                await prisma.systemSetting.create({
+                    data: { key: "LAST_SLA_RUN", value: now.toISOString(), type: "STRING" },
+                });
+            } catch {
+                // Another concurrent request created the lock row first
+                return;
+            }
+        }
 
-        // 3. CORE LOGIC
-        // Find ALL overdue grievances across the system that aren't yet handled
         const overdueGrievances = await prisma.grievance.findMany({
             where: {
                 slaDueAt: { lt: now },
@@ -51,7 +56,6 @@ export async function enforceSla() {
         if (overdueGrievances.length === 0) return;
 
         for (const g of overdueGrievances) {
-            // Update the grievance status and priority
             await prisma.grievance.update({
                 where: { id: g.id },
                 data: {
@@ -60,7 +64,6 @@ export async function enforceSla() {
                 }
             });
 
-            // Create status history entry
             await prisma.grievanceStatusHistory.create({
                 data: {
                     grievanceId: g.id,
@@ -71,7 +74,6 @@ export async function enforceSla() {
                 }
             });
 
-            // Notify Stakeholders (All Dept Heads for this dept + All Admins)
             if (g.departmentId) {
                 const recipients = await prisma.user.findMany({
                     where: {
@@ -96,7 +98,6 @@ export async function enforceSla() {
                 }
             }
 
-            // Log the system action
             await prisma.auditLog.create({
                 data: {
                     action: "UPDATE_GRIEVANCE_STATUS",
