@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import Navbar from "@/components/Navbar";
 import SlaRuleForm from "@/components/SlaRuleForm";
@@ -40,18 +40,23 @@ export default async function AdminSettings() {
 
     async function updateSettings(formData: FormData) {
         "use server";
-        // Mock setting update logic
-        console.log("Settings updated:", Object.fromEntries(formData));
+        await requireRole(["ADMIN", "SUPER_ADMIN"]);
         redirect("/admin/settings");
     }
 
     async function createSlaRule(formData: FormData) {
         "use server";
-        const category = formData.get("category") as string;
-        const priority = formData.get("priority") as string;
-        const durationSeconds = parseInt(formData.get("durationSeconds") as string);
+        await requireRole(["ADMIN", "SUPER_ADMIN"]);
+        const category = (formData.get("category") as string)?.trim();
+        const priority = (formData.get("priority") as string)?.trim();
+        const durationSeconds = parseInt(formData.get("durationSeconds") as string, 10);
         const escalationRole = formData.get("escalationRole") as Role;
-        const departmentId = formData.get("departmentId") as string;
+        const departmentId = (formData.get("departmentId") as string)?.trim();
+
+        const validRoles: Role[] = ["CITIZEN", "OFFICER", "DEPT_HEAD", "ADMIN", "SUPER_ADMIN"];
+        if (!category || !priority || !Number.isFinite(durationSeconds) || durationSeconds <= 0 || !validRoles.includes(escalationRole)) {
+            return;
+        }
 
         await prisma.slaRule.create({
             data: {
@@ -81,6 +86,11 @@ export default async function AdminSettings() {
 
     async function toggleSetting(key: string, value: boolean) {
         "use server";
+        await requireRole(["ADMIN", "SUPER_ADMIN"]);
+        const allowedKeys = new Set(["FORCE_VERIFICATION", "MAINTENANCE_MODE"]);
+        if (!allowedKeys.has(key) || typeof value !== "boolean") {
+            return;
+        }
         await prisma.systemSetting.upsert({
             where: { key },
             update: { value: String(value) },

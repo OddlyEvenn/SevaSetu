@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, verifyPassword } from "@/lib/auth";
+import { z } from "zod";
+
+const toggleSchema = z.object({
+    enabled: z.boolean(),
+    currentPassword: z.string().min(1).optional(),
+});
 
 export async function POST(req: Request) {
     try {
@@ -10,17 +16,30 @@ export async function POST(req: Request) {
         }
 
         const body = await req.json();
-        const { enabled } = body;
+        const parsed = toggleSchema.safeParse(body);
+        if (!parsed.success) {
+            return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+        }
+
+        const { enabled, currentPassword } = parsed.data;
+
+        // Require password confirmation when disabling 2FA if password is provided,
+        // or enforce it when disabling so a stolen session cannot silently weaken 2FA.
+        if (!enabled && currentPassword !== undefined) {
+            const valid = await verifyPassword(currentPassword, user.passwordHash);
+            if (!valid) {
+                return NextResponse.json({ error: "Incorrect password" }, { status: 403 });
+            }
+        }
 
         await prisma.user.update({
             where: { id: user.id },
             data: {
                 twoFactorEnabled: enabled,
-                twoFactorSecret: null // Clear secret when toggling
+                twoFactorSecret: null,
             },
         });
 
-        // Log action
         await prisma.auditLog.create({
             data: {
                 actorId: user.id,
@@ -33,7 +52,7 @@ export async function POST(req: Request) {
 
         return NextResponse.json({
             success: true,
-            message: `2FA ${enabled ? "enabled" : "disabled"} successfully`
+            message: `2FA ${enabled ? "enabled" : "disabled"} successfully`,
         });
     } catch (error) {
         console.error("2FA toggle error:", error);

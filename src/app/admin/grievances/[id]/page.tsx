@@ -52,18 +52,24 @@ export default async function AdminGrievanceDetail({ params }: { params: Promise
         const newStatus = formData.get("status") as GrievanceStatus;
         const departmentId = formData.get("departmentId") as string;
         const note = formData.get("note") as string;
-        const grievanceId = formData.get("grievanceId") as string;
+        const formGrievanceId = formData.get("grievanceId") as string;
+        const targetId = id;
 
-        const [user, currentGrievance] = await Promise.all([
+        if (formGrievanceId && formGrievanceId !== targetId) return;
+
+        const [actor, currentGrievance] = await Promise.all([
             getCurrentUser(),
-            prisma.grievance.findUnique({ where: { id: grievanceId } })
+            prisma.grievance.findUnique({ where: { id: targetId } })
         ]);
 
-        if (!user || !currentGrievance) return;
+        if (!actor || (actor.role !== "ADMIN" && actor.role !== "SUPER_ADMIN") || !currentGrievance) return;
+
+        const validStatuses: GrievanceStatus[] = ["SUBMITTED", "ASSIGNED", "IN_PROGRESS", "RESOLVED", "CLOSED", "ESCALATED"];
+        if (!validStatuses.includes(newStatus)) return;
 
         await prisma.$transaction([
             prisma.grievance.update({
-                where: { id: grievanceId },
+                where: { id: targetId },
                 data: {
                     status: newStatus,
                     departmentId: departmentId || currentGrievance.departmentId,
@@ -71,21 +77,21 @@ export default async function AdminGrievanceDetail({ params }: { params: Promise
             }),
             prisma.grievanceStatusHistory.create({
                 data: {
-                    grievanceId,
+                    grievanceId: targetId,
                     fromStatus: currentGrievance.status,
                     toStatus: newStatus,
-                    changedById: user.id,
-                    note: note || `Administrative update by ${user.role}`,
+                    changedById: actor.id,
+                    note: note || `Administrative update by ${actor.role}`,
                 },
             }),
             prisma.auditLog.create({
                 data: {
                     action: "UPDATE_GRIEVANCE_STATUS",
-                    grievanceId: grievanceId,
+                    grievanceId: targetId,
                     entity: "Grievance",
-                    entityId: grievanceId,
+                    entityId: targetId,
                     metadata: JSON.stringify({ oldStatus: currentGrievance.status, newStatus, departmentId }),
-                    actorId: user.id,
+                    actorId: actor.id,
                 }
             })
         ]);
@@ -95,24 +101,26 @@ export default async function AdminGrievanceDetail({ params }: { params: Promise
 
     async function adminDeleteGrievance(formData: FormData) {
         "use server";
-        const grievanceId = formData.get("grievanceId") as string;
-        const user = await getCurrentUser();
+        const formGrievanceId = formData.get("grievanceId") as string;
+        const targetId = id;
+        if (formGrievanceId && formGrievanceId !== targetId) return;
+        const actor = await getCurrentUser();
 
-        if (!user || (user.role !== "ADMIN" && user.role !== "SUPER_ADMIN")) return;
+        if (!actor || (actor.role !== "ADMIN" && actor.role !== "SUPER_ADMIN")) return;
 
         // Log the action first, then delete concurrently
         await prisma.auditLog.create({
             data: {
                 action: "UPDATE_GRIEVANCE_STATUS",
                 entity: "Grievance",
-                entityId: grievanceId,
-                metadata: JSON.stringify({ action: "DELETE_GRIEVANCE", deletedGrievanceId: grievanceId }),
-                actorId: user.id,
+                entityId: targetId,
+                metadata: JSON.stringify({ action: "DELETE_GRIEVANCE", deletedGrievanceId: targetId }),
+                actorId: actor.id,
             }
         });
 
         await prisma.grievance.delete({
-            where: { id: grievanceId },
+            where: { id: targetId },
         });
 
         redirect(`/admin/grievances`);

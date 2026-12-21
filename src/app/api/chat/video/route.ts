@@ -17,6 +17,10 @@ export async function POST(req: Request) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
         }
 
+        if (user.role === "CITIZEN") {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+        }
+
         const body = await req.json();
         const parsed = videoCallSchema.safeParse(body);
 
@@ -26,9 +30,8 @@ export async function POST(req: Request) {
 
         const { type, roomId, targetId, signalData } = parsed.data;
 
-        // Role-based Access Control
         if ((type === "START" || type === "STOP") && user.role !== "SUPER_ADMIN") {
-            return NextResponse.json({ error: "Unauthorized. Level 5 clearance required." }, { status: 401 });
+            return NextResponse.json({ error: "Unauthorized. Level 5 clearance required." }, { status: 403 });
         }
 
         const eventData = {
@@ -41,8 +44,15 @@ export async function POST(req: Request) {
             timestamp: new Date().toISOString(),
         };
 
-        // Broadcast video call event via scalable StreamManager
-        streamManager.broadcast({ sseType: "video-call", ...eventData });
+        // Scope SIGNAL events to targetId (required for SIGNAL) instead of broadcasting to all staff
+        if (type === "SIGNAL") {
+            if (!targetId) {
+                return NextResponse.json({ error: "targetId is required for SIGNAL" }, { status: 400 });
+            }
+            await streamManager.broadcast({ sseType: "video-call", ...eventData }, targetId);
+        } else {
+            await streamManager.broadcast({ sseType: "video-call", ...eventData });
+        }
 
         return NextResponse.json({ success: true, ...eventData });
     } catch (error) {

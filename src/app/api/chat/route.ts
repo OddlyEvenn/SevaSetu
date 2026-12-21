@@ -1,14 +1,46 @@
 import { NextRequest, NextResponse } from "next/server";
 import Groq from "groq-sdk";
 import { prisma } from "@/lib/prisma";
-import { getAuthToken } from "@/lib/auth";
+import { getCurrentUser } from "@/lib/auth";
+import { checkRateLimit } from "@/lib/rate-limit";
+import { z } from "zod";
 
+const chatRequestSchema = z.object({
+    message: z.string().trim().min(1).max(1000),
+    currentPath: z.string().max(200).optional(),
+});
+
+function sanitizePath(rawPath?: string): string {
+    if (!rawPath) return "Unknown";
+    return /^\/[a-zA-Z0-9/_-]*$/.test(rawPath) ? rawPath : "Unknown";
+}
 
 export async function POST(req: NextRequest) {
     try {
-        const { message, currentPath } = await req.json();
-        const token = await getAuthToken();
-        const userId = token?.sub;
+        const user = await getCurrentUser();
+        if (!user) {
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        }
+
+        const limit = checkRateLimit(`aichat:${user.id}`, 30, 15 * 60 * 1000);
+        if (!limit.allowed) {
+            return NextResponse.json(
+                { response: "You are sending messages too quickly. Please wait a moment and try again." },
+                { status: 429 }
+            );
+        }
+
+        const body = await req.json();
+        const parsed = chatRequestSchema.safeParse(body);
+        if (!parsed.success) {
+            return NextResponse.json(
+                { error: "Invalid request" },
+                { status: 400 }
+            );
+        }
+
+        const { message } = parsed.data;
+        const safePath = sanitizePath(parsed.data.currentPath);
 
         if (!process.env.GROQ_API_KEY) {
             return NextResponse.json(
@@ -21,24 +53,42 @@ export async function POST(req: NextRequest) {
             apiKey: process.env.GROQ_API_KEY,
         });
 
-        // 1. Check for Grievance Status Query
-        // Simple regex to catch "status of [id]" or "check [id]"
+        // 1. Check for Grievance Status Query with strict RBAC / ownership enforcement
         const grievanceIdMatch = message.match(/(?:status|check|grievance)\s*(?:of|for)?\s*#?([a-zA-Z0-9-]{10,})/i);
 
         if (grievanceIdMatch) {
             const grievanceId = grievanceIdMatch[1];
             const grievance = await prisma.grievance.findUnique({
                 where: { id: grievanceId },
-                select: { status: true, title: true, priority: true }
+                select: {
+                    status: true,
+                    title: true,
+                    priority: true,
+                    citizenId: true,
+                    assignedToId: true,
+                    departmentId: true,
+                },
             });
 
-            if (grievance) {
+            const canView =
+                grievance &&
+                (user.role === "ADMIN" ||
+                    user.role === "SUPER_ADMIN" ||
+                    (user.role === "CITIZEN" && grievance.citizenId === user.id) ||
+                    (user.role === "OFFICER" &&
+                        (grievance.assignedToId === user.id ||
+                            (user.departmentId && grievance.departmentId === user.departmentId))) ||
+                    (user.role === "DEPT_HEAD" &&
+                        user.departmentId &&
+                        grievance.departmentId === user.departmentId));
+
+            if (canView) {
                 return NextResponse.json({
-                    response: `The status of grievance **"${grievance.title}"** (ID: ${grievanceId}) is **${grievance.status}**. It is marked as **${grievance.priority}** priority.`
+                    response: `The status of grievance **"${grievance.title}"** (ID: ${grievanceId}) is **${grievance.status}**. It is marked as **${grievance.priority}** priority.`,
                 });
             } else {
                 return NextResponse.json({
-                    response: `I couldn't find a grievance with ID **${grievanceId}**. Please double-check the ID.`
+                    response: `I couldn't find an accessible grievance with ID **${grievanceId}**. Please double-check the ID.`,
                 });
             }
         }
@@ -48,7 +98,7 @@ export async function POST(req: NextRequest) {
       You are SevaSahayak, the highly intelligent AI assistant for SevaSetu (Municipal Service Management System).
       
       **USER CONTEXT:**
-      The user is currently viewing the page at path: \`${currentPath || 'Unknown'}\`. Use this context to understand what they are looking at.
+      The user is currently viewing the page at path: \`${safePath}\`. Use this context to understand what they are looking at.
       **CRITICAL RESTRICTION:** NEVER output or repeat the raw path string (like \`/citizen/grievances/new\`) to the user. Instead, use natural language (e.g., "I see you are on the New Grievance page...").
 
       **CRITICAL SECURITY & BOUNDARY RULES (ABSOLUTE PRIORITY):**
@@ -114,12 +164,13 @@ export async function POST(req: NextRequest) {
                 },
             ],
             model: "llama-3.3-70b-versatile",
+            max_tokens: 512,
+            temperature: 0.3,
         });
 
         const responseText = completion.choices[0]?.message?.content || "I'm sorry, I couldn't generate a response.";
 
         return NextResponse.json({ response: responseText });
-
     } catch (error) {
         console.error("Chat API Error:", error);
         return NextResponse.json(

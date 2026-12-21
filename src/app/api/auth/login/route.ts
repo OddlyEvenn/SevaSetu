@@ -1,6 +1,14 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { verifyPassword, createAuthToken, setAuthCookie } from "@/lib/auth";
+import {
+    verifyPassword,
+    createAuthToken,
+    setAuthCookie,
+    generateOtp,
+    encodeOtpRecord,
+} from "@/lib/auth";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { logSecurityEvent } from "@/lib/security-log";
 import { z } from "zod";
 import { sendOTP } from "@/lib/email";
 
@@ -11,8 +19,17 @@ const loginSchema = z.object({
 
 export async function POST(req: Request) {
     try {
-        const body = await req.json();
+        const ip = getClientIp(req);
+        const ipLimit = checkRateLimit(`login:ip:${ip}`, 20, 15 * 60 * 1000);
+        if (!ipLimit.allowed) {
+            logSecurityEvent({ event: "LOGIN_RATE_LIMIT", severity: "WARN", ip, path: "/api/auth/login" });
+            return NextResponse.json(
+                { error: "Too many login attempts. Please try again later." },
+                { status: 429 }
+            );
+        }
 
+        const body = await req.json();
         const parsed = loginSchema.safeParse(body);
         if (!parsed.success) {
             return NextResponse.json(
@@ -22,6 +39,14 @@ export async function POST(req: Request) {
         }
 
         const { email, password } = parsed.data;
+        const emailLimit = checkRateLimit(`login:email:${email.toLowerCase()}`, 10, 15 * 60 * 1000);
+        if (!emailLimit.allowed) {
+            logSecurityEvent({ event: "LOGIN_EMAIL_RATE_LIMIT", severity: "WARN", ip, path: "/api/auth/login" });
+            return NextResponse.json(
+                { error: "Too many login attempts. Please try again later." },
+                { status: 429 }
+            );
+        }
 
         const user = await prisma.user.findUnique({ where: { email } });
         if (!user) {
@@ -33,6 +58,13 @@ export async function POST(req: Request) {
 
         const isValid = await verifyPassword(password, user.passwordHash);
         if (!isValid) {
+            logSecurityEvent({
+                event: "LOGIN_FAILED",
+                severity: "WARN",
+                actorId: user.id,
+                ip,
+                path: "/api/auth/login",
+            });
             return NextResponse.json(
                 { error: "Invalid email or password" },
                 { status: 401 }
@@ -41,23 +73,20 @@ export async function POST(req: Request) {
 
         // Check for 2FA
         if (user.twoFactorEnabled) {
-            // Generate a 6-digit OTP
-            const otp = Math.floor(100000 + Math.random() * 900000).toString();
+            const otp = generateOtp();
+            const otpRecord = encodeOtpRecord(otp);
 
-            // Store the OTP temporarily in the database safely
-            // For now, using twoFactorSecret as a temp storage for demonstration
             await prisma.user.update({
                 where: { id: user.id },
-                data: { twoFactorSecret: otp }
+                data: { twoFactorSecret: otpRecord },
             });
 
-            // Send OTP via Email
             await sendOTP(user.email, otp);
 
             return NextResponse.json({
                 requires2FA: true,
                 userId: user.id,
-                email: user.email
+                email: user.email,
             });
         }
 
@@ -69,13 +98,13 @@ export async function POST(req: Request) {
         });
         await setAuthCookie(token);
 
-        // Log login action
         await prisma.auditLog.create({
             data: {
                 actorId: user.id,
                 action: "LOGIN",
                 entity: "User",
                 entityId: user.id,
+                ipAddress: ip,
             },
         });
 

@@ -1,17 +1,20 @@
-# This script ensures the database is initialized before starting the application.
+#!/bin/sh
+# Safe container startup script
 set -e
 
 echo "🚀 Starting SevaSetu System Initialization..."
 
-# 1. Sync Database Schema
-echo "📋 Syncing Database Schema (Prisma)..."
-npx prisma db push --accept-data-loss
+if [ "$RUN_DB_PUSH" = "true" ]; then
+  echo "📋 Syncing Database Schema (Prisma)..."
+  npx prisma db push
+fi
 
-echo "🌱 Seeding Database..."
-npx prisma db seed
+if [ "$RUN_SEED" = "true" ]; then
+  echo "🌱 Seeding Database..."
+  npx prisma db seed
+fi
 
-echo "✅ Database is ready."
+echo "✅ Initialization complete."
 
-# 2. Start the Production Server
 echo "🌐 Starting Next.js Production Server..."
 node server.js

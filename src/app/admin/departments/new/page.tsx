@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import Navbar from "@/components/Navbar";
 import Link from "next/link";
@@ -14,8 +14,9 @@ export default async function AdminNewDepartment() {
 
     async function createDepartment(formData: FormData) {
         "use server";
-        const name = formData.get("name") as string;
-        const description = formData.get("description") as string;
+        await requireRole(["ADMIN", "SUPER_ADMIN"]);
+        const name = (formData.get("name") as string)?.trim();
+        const description = (formData.get("description") as string)?.trim() || null;
 
         if (!name) return;
 

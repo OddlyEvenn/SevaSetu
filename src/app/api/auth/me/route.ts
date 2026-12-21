@@ -16,16 +16,29 @@ export async function GET(req: Request) {
         if (full) {
             const user = await prisma.user.findUnique({
                 where: { id: currentUser.id },
-                include: {
+                select: {
+                    id: true,
+                    name: true,
+                    email: true,
+                    phone: true,
+                    role: true,
+                    isVerified: true,
+                    nationalId: true,
+                    departmentId: true,
+                    regionId: true,
+                    twoFactorEnabled: true,
+                    lastViewedChat: true,
+                    createdAt: true,
+                    updatedAt: true,
                     department: true,
                     region: true,
                     _count: {
                         select: {
                             grievances: true,
-                            assignedGrievances: true
-                        }
-                    }
-                }
+                            assignedGrievances: true,
+                        },
+                    },
+                },
             });
             return NextResponse.json(user);
         }
@@ -37,9 +50,9 @@ export async function GET(req: Request) {
             role: currentUser.role,
             phone: currentUser.phone,
             twoFactorEnabled: currentUser.twoFactorEnabled,
-            isVerified: currentUser.isVerified
+            isVerified: currentUser.isVerified,
         });
-    } catch (error) {
+    } catch {
         return NextResponse.json({ error: "Internal server error" }, { status: 500 });
     }
 }

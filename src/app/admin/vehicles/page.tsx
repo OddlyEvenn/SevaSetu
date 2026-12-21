@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import Navbar from "@/components/Navbar";
 import AdminVehiclesClient from "@/components/AdminVehiclesClient";
@@ -26,9 +26,10 @@ export default async function AdminVehicles() {
 
     async function createVehicle(formData: FormData) {
         "use server";
-        const registrationNumber = formData.get("registrationNumber") as string;
-        const type = formData.get("type") as string;
-        const departmentId = formData.get("departmentId") as string;
+        await requireRole(["ADMIN", "SUPER_ADMIN"]);
+        const registrationNumber = (formData.get("registrationNumber") as string)?.trim();
+        const type = (formData.get("type") as string)?.trim();
+        const departmentId = (formData.get("departmentId") as string)?.trim();
 
         if (!registrationNumber || !type) return;
 
@@ -44,14 +45,15 @@ export default async function AdminVehicles() {
 
     async function deleteVehicle(formData: FormData) {
         "use server";
-        const vehicleId = formData.get("vehicleId") as string;
+        await requireRole(["ADMIN", "SUPER_ADMIN"]);
+        const vehicleId = (formData.get("vehicleId") as string)?.trim();
+        if (!vehicleId) return;
         await prisma.vehicle.delete({ where: { id: vehicleId } });
         redirect("/admin/vehicles");
     }
 
     return (
         <div className="min-h-screen bg-[#f8fafc] text-slate-900 font-sans selection:bg-blue-500/30">
-            {/* Subtle background decoration */}
             <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden">
                 <div className="absolute top-[0%] right-[-10%] w-[60%] h-[60%] rounded-full bg-emerald-100/40 blur-[120px]" />
                 <div className="absolute bottom-[-10%] left-[-5%] w-[50%] h-[50%] rounded-full bg-teal-100/40 blur-[100px]" />
@@ -74,8 +76,7 @@ export default async function AdminVehicles() {
                     <div className="absolute top-0 right-0 w-64 h-64 bg-emerald-50/50 rounded-bl-full pointer-events-none transition-colors"></div>
                     <div className="relative z-10">
                         <AdminVehiclesClient
-                 
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                            // eslint-disable-next-line @typescript-eslint/no-explicit-any
                             initialVehicles={vehicles as any}
                             departments={departments}
                             createVehicleAction={createVehicle}
