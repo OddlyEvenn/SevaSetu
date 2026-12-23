@@ -57,8 +57,31 @@ function InternalMapControls({ isSatellite, setIsSatellite }: { isSatellite: boo
     );
 }
 
-export default function LiveVehicleMap({ vehicleName }: { vehicleName: string }) {
-    const [currentPos, setCurrentPos] = useState<[number, number]>(ROAD_PATH[0]);
+function buildVehiclePath(lat?: number | null, lng?: number | null): [number, number][] {
+    if (typeof lat !== "number" || typeof lng !== "number") {
+        return ROAD_PATH;
+    }
+    return [
+        [lat, lng],
+        [lat + 0.0012, lng + 0.0018],
+        [lat + 0.0024, lng + 0.0006],
+        [lat + 0.0016, lng - 0.0015],
+        [lat - 0.0008, lng - 0.0012],
+        [lat, lng],
+    ];
+}
+
+export default function LiveVehicleMap({
+    vehicleName,
+    initialLat,
+    initialLng,
+}: {
+    vehicleName: string;
+    initialLat?: number | null;
+    initialLng?: number | null;
+}) {
+    const routePath = useMemo(() => buildVehiclePath(initialLat, initialLng), [initialLat, initialLng]);
+    const [currentPos, setCurrentPos] = useState<[number, number]>(routePath[0]);
     const [rotation, setRotation] = useState(0);
     const [pathIndex, setPathIndex] = useState(0);
     const [progress, setProgress] = useState(0);
@@ -85,7 +108,7 @@ export default function LiveVehicleMap({ vehicleName }: { vehicleName: string })
         const interval = setInterval(() => {
             setProgress((prev) => {
                 if (prev >= 1) {
-                    setPathIndex((idx) => (idx + 1) % (ROAD_PATH.length - 1));
+                    setPathIndex((idx) => (idx + 1) % (routePath.length - 1));
                     return 0;
                 }
                 return prev + 0.01;
@@ -93,11 +116,11 @@ export default function LiveVehicleMap({ vehicleName }: { vehicleName: string })
         }, 80);
 
         return () => clearInterval(interval);
-    }, []);
+    }, [routePath.length]);
 
     useEffect(() => {
-        const start = ROAD_PATH[pathIndex];
-        const end = ROAD_PATH[pathIndex + 1];
+        const start = routePath[pathIndex] || routePath[0];
+        const end = routePath[pathIndex + 1] || routePath[0];
 
         // Calculate heading (bearing)
         const angle = Math.atan2(end[1] - start[1], end[0] - start[0]) * (180 / Math.PI);
@@ -108,7 +131,7 @@ export default function LiveVehicleMap({ vehicleName }: { vehicleName: string })
         const lng = start[1] + (end[1] - start[1]) * progress;
 
         setCurrentPos([lat, lng]);
-    }, [pathIndex, progress]);
+    }, [pathIndex, progress, routePath]);
 
     if (!vehicleIcon) return null;
 
@@ -128,7 +151,7 @@ export default function LiveVehicleMap({ vehicleName }: { vehicleName: string })
             </div>
 
             <MapContainer
-                center={ROAD_PATH[0]}
+                center={routePath[0]}
                 zoom={16}
                 scrollWheelZoom={true}
                 className="h-full w-full"
@@ -136,17 +159,17 @@ export default function LiveVehicleMap({ vehicleName }: { vehicleName: string })
             >
                 <TileLayer
                     url={isSatellite
-                        ? "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
-                        : "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png"
+                        ? "https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}"
+                        : "https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}"
                     }
-                    attribution={isSatellite ? "Esri, DigitalGlobe, GeoEye, i-cubed, USDA, USGS, AEX, Getmapping, Aerogrid, IGN, IGP, swisstopo, and the GIS User Community" : ""}
+                    attribution="&copy; Google Maps"
                 />
 
                 <Polyline
-                    positions={ROAD_PATH}
+                    positions={routePath}
                     color={isSatellite ? "#fde047" : "#3b82f6"}
                     weight={8}
-                    opacity={isSatellite ? 0.4 : 0.1}
+                    opacity={isSatellite ? 0.4 : 0.25}
                 />
 
                 <Marker position={currentPos} icon={vehicleIcon} />

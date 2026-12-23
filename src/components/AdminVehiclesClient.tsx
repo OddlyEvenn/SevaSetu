@@ -14,6 +14,8 @@ interface Vehicle {
     registrationNumber: string;
     type: string;
     isActive: boolean;
+    lastKnownLat?: number | null;
+    lastKnownLng?: number | null;
     department?: { name: string } | null;
 }
 
@@ -217,7 +219,11 @@ export default function AdminVehiclesClient({
                             </button>
                         </div>
                         <div className="flex-1 w-full relative">
-                            <LiveVehicleMap vehicleName={trackingVehicle.registrationNumber} />
+                            <LiveVehicleMap
+                                vehicleName={trackingVehicle.registrationNumber}
+                                initialLat={trackingVehicle.lastKnownLat}
+                                initialLng={trackingVehicle.lastKnownLng}
+                            />
                         </div>
                     </div>
                 </div>
