@@ -94,7 +94,11 @@ export default function CitizenVehiclesClient({ vehicles }: { vehicles: Vehicle[
                             </button>
                         </div>
                         <div className="flex-1 w-full relative bg-slate-100">
-                            <LiveVehicleMap vehicleName={trackingVehicle.registrationNumber} />
+                            <LiveVehicleMap
+                                vehicleName={trackingVehicle.registrationNumber}
+                                initialLat={trackingVehicle.lastKnownLat}
+                                initialLng={trackingVehicle.lastKnownLng}
+                            />
                         </div>
                     </div>
                 </div>
